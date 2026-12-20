@@ -1,9 +1,12 @@
 package pl.asie.lib.chat;
 
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
-import java.lang.reflect.Type;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.StringReader;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
 
 import net.minecraft.entity.player.EntityPlayer;
@@ -13,12 +16,14 @@ import net.minecraftforge.event.entity.player.PlayerEvent;
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
 import com.google.gson.Gson;
-import com.google.gson.internal.LinkedTreeMap;
-import com.google.gson.reflect.TypeToken;
+import com.google.gson.JsonSyntaxException;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.relauncher.Side;
+import pl.asie.lib.AsieLibMod;
 import pl.asie.lib.api.chat.INicknameHandler;
 import pl.asie.lib.api.chat.INicknameRepository;
 import pl.asie.lib.util.ChatUtils;
@@ -26,17 +31,11 @@ import pl.asie.lib.util.PlayerUtils;
 
 public class NicknameRepository implements INicknameRepository {
 
-    protected BiMap<String, String> nicknames;
-    private File nicknameFile;
-    private Gson gson;
-    private Type gsonType;
-    private HashSet<INicknameHandler> handlers = new HashSet<INicknameHandler>();
+    private static final Gson GSON = new Gson();
 
-    public NicknameRepository() {
-        gson = new Gson();
-        gsonType = new TypeToken<HashBiMap<String, String>>() {}.getType();
-        nicknames = HashBiMap.create();
-    }
+    protected BiMap<String, String> nicknames = HashBiMap.create();
+    private Path nicknameFile;
+    private HashSet<INicknameHandler> handlers = new HashSet<INicknameHandler>();
 
     public void setNickname(String username, String nickname) {
         // AsieLibMod.log.info("Trying to set " + username + " to nickname " + nickname);
@@ -90,52 +89,99 @@ public class NicknameRepository implements INicknameRepository {
         return nicknames.containsKey(username) && !nicknames.get(username).equals(username);
     }
 
+    private static BiMap<String, String> readNicknames(Reader reader) throws IOException {
+        // Let Guava enforce unique nicknames while reading into a temporary map.
+        BiMap<String, String> loaded = HashBiMap.create();
+        JsonReader json = new JsonReader(reader);
+        json.beginObject();
+        while (json.hasNext()) {
+            String username = json.nextName();
+            if (json.peek() != JsonToken.STRING) {
+                throw new JsonSyntaxException("Expected a string nickname for " + username);
+            }
+            if (loaded.put(username, json.nextString()) != null) {
+                throw new JsonSyntaxException("Duplicate username " + username);
+            }
+        }
+        json.endObject();
+        if (json.peek() != JsonToken.END_DOCUMENT) {
+            throw new JsonSyntaxException("Unexpected data after nicknames");
+        }
+        return loaded;
+    }
+
+    private void updateNicknames() {
+        for (String username : nicknames.keySet()) {
+            try {
+                updateNickname(username);
+            } catch (RuntimeException e) {
+                AsieLibMod.log.error("Failed to update nickname for " + username, e);
+            }
+        }
+    }
+
     public void loadNicknames(String data) {
         if (FMLCommonHandler.instance().getEffectiveSide() != Side.SERVER) return;
         try {
-            nicknames = gson.fromJson(data, gsonType);
-            for (String username : nicknames.keySet()) {
-                updateNickname(username);
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-            nicknames = HashBiMap.create();
+            nicknames = readNicknames(new StringReader(data));
+        } catch (IOException | RuntimeException e) {
+            AsieLibMod.log.error("Failed to parse nicknames", e);
+            return;
         }
+        updateNicknames();
     }
 
     public void loadNicknames() {
         if (FMLCommonHandler.instance().getEffectiveSide() != Side.SERVER) return;
-        nicknameFile = new File(DimensionManager.getCurrentSaveRootDirectory(), "nicknames.json");
-        nicknames = HashBiMap.create();
-        if (!nicknameFile.exists()) {
+        File root = DimensionManager.getCurrentSaveRootDirectory();
+        if (root == null) {
+            nicknameFile = null;
+            nicknames = HashBiMap.create();
+            AsieLibMod.log.error("Cannot load nicknames without a world directory");
             return;
         }
+        Path file = root.toPath().resolve("nicknames.json");
         try {
-            LinkedTreeMap<String, String> hm = gson.fromJson(new FileReader(nicknameFile), gsonType);
-            for (String a : hm.keySet()) {
-                nicknames.put(a, hm.get(a));
-            }
-            for (String username : nicknames.keySet()) {
-                updateNickname(username);
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
+            loadFromFile(file);
+        } catch (IOException | RuntimeException e) {
+            AsieLibMod.log.error("Failed to load " + file + ". Nickname saving is disabled for this world.", e);
+            return;
         }
+        updateNicknames();
+    }
+
+    void loadFromFile(Path file) throws IOException {
+        // Only enable saves after a successful read or when starting a world without a nickname file.
+        nicknameFile = null;
+        nicknames = HashBiMap.create();
+        if (Files.notExists(file)) {
+            nicknameFile = file;
+            return;
+        }
+        try (Reader reader = Files.newBufferedReader(file, Charset.defaultCharset())) {
+            nicknames = readNicknames(reader);
+        }
+        nicknameFile = file;
     }
 
     public void saveNicknames() {
         if (FMLCommonHandler.instance().getEffectiveSide() != Side.SERVER) return;
         try {
-            FileWriter fw = new FileWriter(nicknameFile);
-            fw.write(toString());
-            fw.close();
-        } catch (Exception e) {
-            e.printStackTrace();
+            saveToFile();
+        } catch (IOException e) {
+            AsieLibMod.log.error("Failed to save " + nicknameFile, e);
         }
     }
 
+    void saveToFile() throws IOException {
+        if (nicknameFile != null) {
+            Files.write(nicknameFile, toString().getBytes(Charset.defaultCharset()));
+        }
+    }
+
+    @Override
     public String toString() {
-        return gson.toJson(nicknames, gsonType);
+        return GSON.toJson(nicknames);
     }
 
     @SubscribeEvent

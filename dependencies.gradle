@@ -30,4 +30,8 @@ dependencies {
     }
 
     compileOnly files("dependencies/redlogic-59.1.13.jar")
+
+    testImplementation("junit:junit:4.13.2")
+    // Match the Gson version bundled in lwjgl3ify 3.1.0 without changing the mod's dependencies.
+    testRuntimeOnly("com.google.code.gson:gson:2.13.2")
 }
