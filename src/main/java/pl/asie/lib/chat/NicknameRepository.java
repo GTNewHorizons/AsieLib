@@ -115,7 +115,7 @@ public class NicknameRepository implements INicknameRepository {
             try {
                 updateNickname(username);
             } catch (RuntimeException e) {
-                AsieLibMod.log.error("Failed to update nickname for " + username, e);
+                AsieLibMod.log.error("Failed to update nickname for {}", username, e);
             }
         }
     }
@@ -144,7 +144,7 @@ public class NicknameRepository implements INicknameRepository {
         try {
             loadFromFile(file);
         } catch (IOException | RuntimeException e) {
-            AsieLibMod.log.error("Failed to load " + file + ". Nickname saving is disabled for this world.", e);
+            AsieLibMod.log.error("Failed to load {}. Nickname saving is disabled for this world.", file, e);
             return;
         }
         updateNicknames();
@@ -169,7 +169,7 @@ public class NicknameRepository implements INicknameRepository {
         try {
             saveToFile();
         } catch (IOException e) {
-            AsieLibMod.log.error("Failed to save " + nicknameFile, e);
+            AsieLibMod.log.error("Failed to save {}", nicknameFile, e);
         }
     }
 
